@@ -1,0 +1,569 @@
+#ifdef _WIN32
+#include <windows.h>
+
+#endif
+#include <GL/glut.h>
+#include <cmath>
+#include <string>
+#include <ctime>
+#include <cstdio>
+#include <cstdlib>
+#include <algorithm>
+
+// Global screen dimensions
+int W = 800, H = 600;
+
+// Game state tracker to manage transitions
+enum Scene {
+    START,
+    INTRO,
+    ROOM,               // Scene 1: Leo gaming in the living room
+    PULL,               // Scene 2: Leo being sucked into the TV
+    TRANSITION_END,
+    GAME_WORLD,         // Scene 3: Leo in the forest
+    HUT_INNER,          // Scene 4: Inside the hut
+    FINAL_REVELATION,
+    ESCAPE_PORTAL,      // Scene 5: The portal escape
+    ENDING
+};
+
+Scene currentScene = START;
+
+// Gameplay variables for positioning and interactions
+float playerX = 300.0f, playerY = 300.0f;
+bool mirrorInteracted = false;
+float mirrorX = 400.0f, mirrorY = 380.0f;
+float doorX = 520, doorY = 250, doorW = 80, doorH = 120;
+float fade = 0.0f;
+
+GLuint tvTexture = 0;
+
+// Helper to render text on the screen using GLUT's bitmap fonts
+void drawText(float x, float y, const std::string& text) {
+    glRasterPos2f(x, y);
+    for (char c : text)
+        glutBitmapCharacter(GLUT_BITMAP_HELVETICA_18, c);
+}
+
+// Helper to render large, scalable stroke text for titles
+void drawTitle(float x, float y, float scale, const std::string& text) {
+    glPushMatrix();
+    glTranslatef(x, y, 0);
+    glScalef(scale, scale, 1.0f);
+    glLineWidth(3.0f); // Makes the text bold
+    for (char c : text)
+        glutStrokeCharacter(GLUT_STROKE_ROMAN, c);
+    glPopMatrix();
+    glLineWidth(1.0f); // Reset line width for other drawings
+}
+
+// Renders a simple UI button with text
+void drawButton(float x, float y, float w, float h, const std::string& text) {
+    glColor3f(0.2f, 0.2f, 0.8f);
+    glBegin(GL_QUADS);
+    glVertex2f(x, y);
+    glVertex2f(x + w, y);
+    glVertex2f(x + w, y + h);
+    glVertex2f(x, y + h);
+    glEnd();
+
+    glColor3f(1, 1, 1);
+    drawText(x + 60, y + 20, text);
+}
+
+// Character model logic - toggles a controller accessory based on the scene
+void drawPlayer(float x, float y, bool hasController) {
+    // Head shape
+    glColor3f(1.0f, 0.8f, 0.6f);
+    glBegin(GL_POLYGON);
+    for (int i = 0; i < 360; i++) {
+        float t = i * 3.14159f / 180.0f;
+        glVertex2f(x + cos(t) * 15, y + sin(t) * 15);
+    }
+    glEnd();
+
+    // Blue shirt/torso
+    glColor3f(0.2f, 0.6f, 1.0f);
+    glBegin(GL_QUADS);
+    glVertex2f(x - 10, y - 15);
+    glVertex2f(x + 10, y - 15);
+    glVertex2f(x + 10, y - 60);
+    glVertex2f(x - 10, y - 60);
+    glEnd();
+
+    // Limbs - Using lines for simplicity
+    glColor3f(1.0f, 0.8f, 0.6f);
+    glLineWidth(4);
+    glBegin(GL_LINES);
+    glVertex2f(x - 10, y - 25); glVertex2f(x - 22, y - 38);
+    glVertex2f(x - 22, y - 38); glVertex2f(x - 8, y - 48);
+    glVertex2f(x + 10, y - 25); glVertex2f(x + 22, y - 38);
+    glVertex2f(x + 22, y - 38); glVertex2f(x + 8, y - 48);
+    glVertex2f(x - 5, y - 60);  glVertex2f(x - 15, y - 90);
+    glVertex2f(x + 5, y - 60);  glVertex2f(x + 15, y - 90);
+    glEnd();
+
+    // Only draw the controller if Leo is in the living room
+    if (hasController) {
+        glColor3f(0.15f, 0.15f, 0.15f);
+        glBegin(GL_QUADS);
+        glVertex2f(x - 12, y - 55); glVertex2f(x + 12, y - 55);
+        glVertex2f(x + 12, y - 43); glVertex2f(x - 12, y - 43);
+        glEnd();
+
+        glBegin(GL_POLYGON);
+        glVertex2f(x - 12, y - 43); glVertex2f(x - 20, y - 47);
+        glVertex2f(x - 18, y - 58); glVertex2f(x - 12, y - 55);
+        glEnd();
+
+        glBegin(GL_POLYGON);
+        glVertex2f(x + 12, y - 43); glVertex2f(x + 20, y - 47);
+        glVertex2f(x + 18, y - 58); glVertex2f(x + 12, y - 55);
+        glEnd();
+
+        glColor3f(0.8f, 0.1f, 0.1f);
+        glPointSize(4);
+        glBegin(GL_POINTS);
+        glVertex2f(x + 6, y - 49); glVertex2f(x + 10, y - 46);
+        glEnd();
+
+        glColor3f(0.4f, 0.4f, 0.4f);
+        glPointSize(5);
+        glBegin(GL_POINTS);
+        glVertex2f(x - 6, y - 49);
+        glEnd();
+    }
+}
+
+// Background asset for the game world
+void drawLargeTree(float x, float y) {
+    glColor3f(0.4f, 0.2f, 0.1f);
+    glBegin(GL_QUADS);
+    glVertex2f(x - 15, y); glVertex2f(x + 15, y);
+    glVertex2f(x + 15, y + 80); glVertex2f(x - 15, y + 80);
+    glEnd();
+
+    glColor3f(0.1f, 0.6f, 0.1f);
+    glBegin(GL_TRIANGLES);
+    glVertex2f(x - 70, y + 60); glVertex2f(x + 70, y + 60); glVertex2f(x, y + 160);
+    glEnd();
+    glBegin(GL_TRIANGLES);
+    glVertex2f(x - 55, y + 110); glVertex2f(x + 55, y + 110); glVertex2f(x, y + 200);
+    glEnd();
+    glBegin(GL_TRIANGLES);
+    glVertex2f(x - 40, y + 150); glVertex2f(x + 40, y + 150); glVertex2f(x, y + 230);
+    glEnd();
+}
+
+// Structure for the hut in the forest
+void drawHut() {
+    glColor3f(0.6f, 0.4f, 0.2f);
+    glBegin(GL_QUADS);
+    glVertex2f(480, 230); glVertex2f(650, 230);
+    glVertex2f(650, 380); glVertex2f(480, 380);
+    glEnd();
+
+    glColor3f(0.4f, 0.1f, 0.1f);
+    glBegin(GL_TRIANGLES);
+    glVertex2f(470, 380); glVertex2f(660, 380); glVertex2f(565, 460);
+    glEnd();
+
+    glColor3f(0.2f, 0.1f, 0.05f);
+    glBegin(GL_QUADS);
+    glVertex2f(doorX, doorY);
+    glVertex2f(doorX + doorW, doorY);
+    glVertex2f(doorX + doorW, doorY + doorH);
+    glVertex2f(doorX, doorY + doorH);
+    glEnd();
+}
+
+// Basic BMP texture loader - reads header and pixel data
+GLuint loadTexture(const char* filename) {
+    FILE* file = nullptr;
+#ifdef _WIN32
+    fopen_s(&file, filename, "rb");
+#else
+    file = fopen(filename, "rb");
+#endif
+    if (!file) return 0;
+
+    unsigned char header[54];
+    if (fread(header, 1, 54, file) != 54) { fclose(file); return 0; }
+
+    int dataPos = *(int*)&(header[10]);
+    int width = *(int*)&(header[18]);
+    int height = *(int*)&(header[22]);
+    int imageSize = *(int*)&(header[34]);
+
+    if (imageSize == 0) imageSize = width * height * 3;
+    if (dataPos == 0) dataPos = 54;
+
+    unsigned char* data = new unsigned char[imageSize];
+    fseek(file, dataPos, SEEK_SET);
+    fread(data, 1, imageSize, file);
+    fclose(file);
+
+    // Swapping Blue and Red components because BMP stores as BGR
+    for (int i = 0; i < imageSize; i += 3) std::swap(data[i], data[i + 2]);
+
+    GLuint textureID;
+    glGenTextures(1, &textureID);
+    glBindTexture(GL_TEXTURE_2D, textureID);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, width, height, 0, GL_RGB, GL_UNSIGNED_BYTE, data);
+    delete[] data;
+
+    return textureID;
+}
+
+// Renders the interior of the living room (Scene 1 & 2)
+void drawRoom() {
+    glColor3f(0.6f, 0.2f, 0.4f);
+    glBegin(GL_QUADS);
+    glVertex2f(0, 300); glVertex2f(W, 300); glVertex2f(W, H); glVertex2f(0, H);
+    glEnd();
+
+    glColor3f(0.5f, 0.5f, 0.6f);
+    glBegin(GL_QUADS);
+    glVertex2f(0, 0); glVertex2f(W, 0); glVertex2f(W, 300); glVertex2f(0, 300);
+    glEnd();
+
+    // TV Frame
+    glColor3f(0, 0, 0);
+    glBegin(GL_QUADS);
+    glVertex2f(500, 350); glVertex2f(720, 350); glVertex2f(720, 520); glVertex2f(500, 520);
+    glEnd();
+
+    // Map the loaded BMP to the TV screen
+    if (tvTexture != 0) {
+        glEnable(GL_TEXTURE_2D);
+        glBindTexture(GL_TEXTURE_2D, tvTexture);
+        glColor3f(1, 1, 1);
+        glBegin(GL_QUADS);
+        glTexCoord2f(0, 0); glVertex2f(520, 370);
+        glTexCoord2f(1, 0); glVertex2f(700, 370);
+        glTexCoord2f(1, 1); glVertex2f(700, 500);
+        glTexCoord2f(0, 1); glVertex2f(520, 500);
+        glEnd();
+        glDisable(GL_TEXTURE_2D);
+    }
+
+    // Furniture: Sofa
+    glColor3f(0.3f, 0.1f, 0.5f);
+    glBegin(GL_QUADS);
+    glVertex2f(150, 80); glVertex2f(500, 80); glVertex2f(500, 220); glVertex2f(150, 220);
+    glEnd();
+
+    // Furniture: Window
+    glColor3f(0.2f, 0.3f, 0.5f);
+    glBegin(GL_QUADS); glVertex2f(120, 230); glVertex2f(350, 230); glVertex2f(350, 320); glVertex2f(120, 320); glEnd();
+    glBegin(GL_QUADS); glVertex2f(100, 320); glVertex2f(370, 320); glVertex2f(370, 390); glVertex2f(100, 390); glEnd();
+    glBegin(GL_QUADS); glVertex2f(90, 240); glVertex2f(120, 240); glVertex2f(120, 350); glVertex2f(90, 350); glEnd();
+    glBegin(GL_QUADS); glVertex2f(350, 240); glVertex2f(380, 240); glVertex2f(380, 350); glVertex2f(350, 350); glEnd();
+
+    glColor3f(0.3f, 0.7f, 0.3f);
+    glBegin(GL_QUADS); glVertex2f(130, 250); glVertex2f(230, 250); glVertex2f(230, 315); glVertex2f(130, 315); glEnd();
+    glBegin(GL_QUADS); glVertex2f(240, 250); glVertex2f(340, 250); glVertex2f(340, 315); glVertex2f(240, 315); glEnd();
+}
+
+void display() {
+    glClear(GL_COLOR_BUFFER_BIT);
+    glLoadIdentity();
+
+    switch (currentScene) {
+    case START:
+        glColor3f(1.0f, 1.0f, 1.0f);
+        drawTitle(180, 480, 0.4f, "Leo's Adventure!");
+        drawButton(300, 300, 200, 50, "START");
+        drawButton(300, 220, 200, 50, "EXIT");
+        break;
+
+    case INTRO:
+        glColor3f(1, 1, 1);
+        drawText(200, 420, "Once Upon A Time");
+        drawText(200, 380, "There Was a Boy Named Leo Who Liked to Game");
+        drawText(200, 340, "But During One Fateful Night...");
+        drawText(200, 250, "Press SPACE");
+        break;
+
+        // SCENE 1: Leo gaming in the livingroom
+    case ROOM:
+        drawRoom();
+        drawPlayer(playerX, playerY, true);
+        glColor3f(1, 1, 1);
+        drawText(200, 100, "This Game is Soooo fun! But the TV is glowing brightly...");
+        drawText(200, 70, "Press Space To Take a Closer Look");
+        break;
+
+        // SCENE 2: Leo entering the TV
+    case PULL:
+        drawRoom();
+        // Move player towards the TV coordinates automatically
+        playerX += (610.0f - playerX) * 0.05f;
+        playerY += (435.0f - playerY) * 0.05f;
+
+        drawPlayer(playerX, playerY, true);
+
+        glColor3f(1.0f, 0.2f, 0.2f);
+        drawText(200, 100, "AGHHH!!!");
+        if (fabs(playerX - 610.0f) < 5.0f && fabs(playerY - 435.0f) < 5.0f) {
+            currentScene = TRANSITION_END;
+        }
+        break;
+
+    case TRANSITION_END:
+        glColor3f(1, 1, 1);
+        drawText(180, 400, "The screen consumed Leo");
+        drawText(180, 350, "Making him fall into a deep slumber until...");
+        drawText(180, 250, "Press Space To Continue");
+        break;
+
+        // SCENE 3: Leo in the forest
+    case GAME_WORLD:
+        glClearColor(0.2f, 0.4f, 0.2f, 1.0f);
+        drawLargeTree(100, 50); drawLargeTree(250, 100); drawLargeTree(400, 60);
+        drawLargeTree(150, 300); drawLargeTree(300, 350); drawLargeTree(700, 80);
+        drawHut();
+        drawPlayer(playerX, playerY, false);
+        if (playerX > (doorX - 40) && playerX < (doorX + doorW + 40) && playerY >(doorY - 40) && playerY < (doorY + doorH + 40)) {
+            glColor3f(1, 1, 1); drawText(doorX - 50, doorY + doorH + 20, "Press E to enter");
+        }
+        break;
+
+        // SCENE 4: Inside the hut
+    case HUT_INNER:
+        glClearColor(0.1f, 0.08f, 0.05f, 1.0f);
+        // Interior details: Cobwebs and darkness
+        glColor3f(0.02f, 0.02f, 0.02f);
+        glLineWidth(3);
+        glBegin(GL_LINE_STRIP);
+        glVertex2f(100, 500); glVertex2f(130, 470); glVertex2f(110, 440);
+        glVertex2f(150, 410); glVertex2f(140, 380);
+        glEnd();
+
+        glLineWidth(1);
+        glBegin(GL_LINES);
+        glVertex2f(130, 470); glVertex2f(160, 480);
+        glVertex2f(110, 440); glVertex2f(80, 430);
+        glEnd();
+
+        glColor4f(0.4f, 0.4f, 0.4f, 0.5f);
+        glLineWidth(1);
+
+        glBegin(GL_LINES);
+        for (int i = 0; i <= 90; i += 15) {
+            float rad = i * 3.14159 / 180.0;
+            glVertex2f(0, H); glVertex2f(cos(rad) * 150, H - sin(rad) * 150);
+        }
+        glEnd();
+
+        glBegin(GL_LINE_STRIP);
+        for (int r = 40; r <= 140; r += 30) {
+            for (int a = 0; a <= 90; a += 10) {
+                float rad = a * 3.14159 / 180.0;
+                glVertex2f(cos(rad) * r, H - sin(rad) * r);
+            }
+        }
+        glEnd();
+
+        glBegin(GL_LINES);
+        for (int i = 0; i <= 90; i += 15) {
+            float rad = (i + 180) * 3.14159 / 180.0;
+            glVertex2f(W, H); glVertex2f(W + cos(rad) * 130, H + sin(rad) * 130);
+        }
+        glEnd();
+
+        glBegin(GL_LINE_STRIP);
+        for (int r = 30; r <= 120; r += 30) {
+            for (int a = 180; a <= 270; a += 10) {
+                float rad = a * 3.14159 / 180.0;
+                glVertex2f(W + cos(rad) * r, H + sin(rad) * r);
+            }
+        }
+        glEnd();
+
+        // The mysterious mirror in the hut
+        glColor3f(0.3f, 0.2f, 0.1f); glBegin(GL_QUADS);
+        glVertex2f(mirrorX - 45, mirrorY - 65); glVertex2f(mirrorX + 45, mirrorY - 65);
+        glVertex2f(mirrorX + 45, mirrorY + 65); glVertex2f(mirrorX - 45, mirrorY + 65); glEnd();
+
+        glColor3f(0.6f, 0.6f, 0.7f); glBegin(GL_QUADS);
+        glVertex2f(mirrorX - 35, mirrorY - 55); glVertex2f(mirrorX + 35, mirrorY - 55);
+        glVertex2f(mirrorX + 35, mirrorY + 55); glVertex2f(mirrorX - 35, mirrorY + 55); glEnd();
+
+        drawPlayer(playerX, playerY, false);
+
+        if (fabs(playerX - mirrorX) < 60 && fabs(playerY - mirrorY) < 100) {
+            glColor3f(1, 1, 1);
+            if (!mirrorInteracted) drawText(mirrorX - 60, mirrorY + 80, "Press M to look");
+            else {
+                glColor3f(0.9f, 0.2f, 0.2f);
+                drawText(mirrorX - 85, mirrorY + 95, "This is not my world...");
+                drawText(mirrorX - 100, 80, "Press Space To Continue");
+            }
+        }
+        break;
+
+    case FINAL_REVELATION:
+        glClearColor(0, 0, 0, 1);
+        glColor3f(1, 1, 1);
+        drawText(150, 400, "Leo realized that he is now trapped");
+        drawText(150, 370, "Inside his favorite video game world!");
+        drawText(150, 320, "Leo spent years wandering the game");
+        drawText(150, 290, "until he found a strange cave with");
+        drawText(150, 260, "a portal inside leading to his world.");
+        drawText(150, 180, "Press SPACE to continue...");
+        break;
+
+        // SCENE 5: The portal escape
+    case ESCAPE_PORTAL:
+        glClearColor(0.05f, 0.0f, 0.1f, 1);
+
+        // Pulsating portal effect using sine wave
+        glColor3f(0.5f, 0.0f, 1.0f);
+        glBegin(GL_POLYGON);
+        for (int i = 0; i < 360; i++) {
+            float t = i * 3.14159f / 180;
+            float r = 60 + sin(glutGet(GLUT_ELAPSED_TIME) * 0.005) * 10;
+            glVertex2f(400 + cos(t) * r, 300 + sin(t) * r);
+        }
+        glEnd();
+
+        drawPlayer(playerX, playerY, false);
+
+        glColor3f(1, 1, 1);
+        drawText(260, 100, "QUICK! run to the Portal and Press E to Escape!");
+        break;
+
+    case ENDING:
+        glClearColor(0, 0, 0, 1);
+        glColor3f(1, 1, 1);
+        drawText(300, 400, "Leo Escaped The Game!");
+        drawText(340, 350, "Or... Did He?");
+        drawText(360, 250, "THE END");
+        break;
+    }
+
+    // Manage double buffering and fade to black effect
+    glutSwapBuffers();
+    glColor4f(0, 0, 0, fade);
+    glBegin(GL_QUADS);
+    glVertex2f(0, 0); glVertex2f(W, 0); glVertex2f(W, H); glVertex2f(0, H);
+    glEnd();
+}
+
+// Logic for keyboard interactions
+void keyboard(unsigned char key, int, int) {
+    if (key == 27) exit(0);
+
+    if (key == ' ') {
+        if (currentScene == INTRO) currentScene = ROOM;
+        else if (currentScene == ROOM) currentScene = PULL;
+        else if (currentScene == TRANSITION_END) { currentScene = GAME_WORLD; playerX = 100; playerY = 100; }
+        else if (currentScene == HUT_INNER && mirrorInteracted) {
+            currentScene = FINAL_REVELATION;
+        }
+        else if (currentScene == FINAL_REVELATION) {
+            currentScene = ESCAPE_PORTAL;
+            playerX = 100;
+            playerY = 100;
+        }
+    }
+
+    if ((key == 'e' || key == 'E') && currentScene == ESCAPE_PORTAL) {
+        float dx = playerX - 400;
+        float dy = playerY - 300;
+        if (sqrt(dx * dx + dy * dy) < 80) {
+            currentScene = ENDING;
+        }
+    }
+
+    if ((key == 'e' || key == 'E') && currentScene == GAME_WORLD) {
+        if (playerX > (doorX - 50) && playerX < (doorX + doorW + 50) &&
+            playerY >(doorY - 50) && playerY < (doorY + doorH + 50)) {
+            currentScene = HUT_INNER;
+            playerX = 400; playerY = 150;
+        }
+    }
+
+    if ((key == 'm' || key == 'M') && currentScene == HUT_INNER) {
+        if (fabs(playerX - mirrorX) < 60 && fabs(playerY - mirrorY) < 100) {
+            mirrorInteracted = true;
+        }
+    }
+    glutPostRedisplay();
+}
+
+// Handling movement via arrow keys
+void specialKeys(int key, int, int) {
+
+    if (currentScene == GAME_WORLD || currentScene == HUT_INNER || currentScene == ESCAPE_PORTAL) {
+        int move = 15;
+
+        if (key == GLUT_KEY_LEFT) playerX -= move;
+        if (key == GLUT_KEY_RIGHT) playerX += move;
+        if (key == GLUT_KEY_UP) playerY += move;
+        if (key == GLUT_KEY_DOWN) playerY -= move;
+    }
+    glutPostRedisplay();
+}
+
+// Handling mouse clicks for menu navigation
+void mouse(int button, int state, int x, int y) {
+    int my = H - y;
+    if (button == GLUT_LEFT_BUTTON && state == GLUT_DOWN) {
+        if (currentScene == START && x > 300 && x < 500) {
+            if (my > 300 && my < 350) currentScene = INTRO;
+            if (my > 220 && my < 270) exit(0);
+        }
+    }
+}
+
+// Timer for the final fading animation
+void timer(int) {
+    if (currentScene == ENDING) {
+        fade += 0.01f;
+        if (fade > 1) fade = 1;
+    }
+    glutPostRedisplay();
+    glutTimerFunc(16, timer, 0);
+}
+
+// Maintain aspect ratio and update projection on resize
+void reshape(int w, int h) {
+    W = w; H = h;
+    glViewport(0, 0, w, h);
+    glMatrixMode(GL_PROJECTION);
+    glLoadIdentity();
+    gluOrtho2D(0, W, 0, H);
+    glMatrixMode(GL_MODELVIEW);
+}
+
+// Initial setup: Textures, randomness, and coordinate system
+void init() {
+    srand((unsigned int)time(0));
+    glClearColor(0.1f, 0.1f, 0.1f, 1.0f);
+    glMatrixMode(GL_PROJECTION);
+    glLoadIdentity();
+    gluOrtho2D(0, W, 0, H);
+    tvTexture = loadTexture("C://Users//Admin//OneDrive//Desktop//Hallway.bmp");
+}
+
+int main(int argc, char** argv) {
+    glutInit(&argc, argv);
+    glutInitWindowSize(W, H);
+    glutInitDisplayMode(GLUT_DOUBLE | GLUT_RGB);
+    glutCreateWindow("Leo's Adventure!");
+    init();
+
+    glutDisplayFunc(display);
+    glutKeyboardFunc(keyboard);
+    glutSpecialFunc(specialKeys);
+    glutMouseFunc(mouse);
+    glutReshapeFunc(reshape);
+    glutTimerFunc(0, timer, 0);
+
+    glutMainLoop();
+    return 0;
+}
